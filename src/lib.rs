@@ -742,6 +742,123 @@ pub fn firewall_effective() -> Vec<Finding> {
     findings
 }
 
+/// Parse `NOPASSWD` entries from a sudoers file body.
+///
+/// Pure so the readers can be tested without touching `/etc`.
+fn parse_sudoers_nopasswd(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter(|line| line.contains("NOPASSWD"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Build the `USR-002` finding from readable sudoers sources.
+///
+/// An empty `sources` list means we could not read any sudoers file: that is
+/// an unknown state, not "no NOPASSWD entries". The same applies when some
+/// sources were unreadable and the readable ones contain no entry: a partial
+/// scan cannot prove absence. This is the difference between a false PASS and
+/// an honest SKIP.
+fn sudoers_finding(sources: &[(String, String)], incomplete: bool) -> Finding {
+    if sources.is_empty() {
+        return Finding::skip(
+            "USR-002",
+            "sudoers NOPASSWD",
+            "sudoers unreadable (try as root)",
+        )
+        .with_provenance("/etc/sudoers, /etc/sudoers.d");
+    }
+
+    let nopasswd: Vec<String> = sources
+        .iter()
+        .flat_map(|(_, text)| parse_sudoers_nopasswd(text))
+        .collect();
+
+    if nopasswd.is_empty() && incomplete {
+        return Finding::skip(
+            "USR-002",
+            "sudoers NOPASSWD",
+            "sudoers partially unreadable (try as root)",
+        )
+        .with_provenance("/etc/sudoers, /etc/sudoers.d");
+    }
+
+    let mut f = if nopasswd.is_empty() {
+        Finding::pass("USR-002", "sudoers NOPASSWD", "none")
+    } else {
+        Finding::warn(
+            "USR-002",
+            "sudoers NOPASSWD",
+            format!("{} entr(y/ies)", nopasswd.len()),
+        )
+    };
+
+    let paths = sources
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    f.provenance = Some(Provenance {
+        path: paths,
+        line: None,
+    });
+    f
+}
+
+/// Read `/etc/sudoers` and its drop-in directory.
+///
+/// sudo itself reads `/etc/sudoers.d/*` via `#includedir`; ignoring that
+/// directory is a false PASS on the most common place for `NOPASSWD` rules.
+/// Names containing `.` and names ending in `~` are skipped, matching sudo's
+/// `#includedir` rules for backup files.
+///
+/// Returns the readable sources and whether any existing source could not be
+/// read. A missing file or directory is not "unreadable"; it simply contributes
+/// no source.
+fn sudoers_sources() -> (Vec<(String, String)>, bool) {
+    let mut sources = Vec::new();
+    let mut incomplete = false;
+
+    match std::fs::read_to_string("/etc/sudoers") {
+        Ok(text) => sources.push(("/etc/sudoers".to_string(), text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => incomplete = true,
+    }
+
+    match std::fs::read_dir("/etc/sudoers.d") {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => {
+                        incomplete = true;
+                        continue;
+                    }
+                };
+                let path = entry.path();
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') || name.contains('.') || name.ends_with('~') {
+                    continue;
+                }
+                if !path.is_file() {
+                    continue;
+                }
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => sources.push((path.display().to_string(), text)),
+                    Err(_) => incomplete = true,
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => incomplete = true,
+    }
+
+    (sources, incomplete)
+}
+
 /// Run the users & sudo effective-state checks.
 ///
 /// Detects: extra uid-0 accounts, `NOPASSWD` sudoers entries, and empty
@@ -780,30 +897,11 @@ pub fn users_effective() -> Vec<Finding> {
         );
     }
 
-    // 2. NOPASSWD sudoers entries
-    let mut nopasswd = Vec::new();
-    if let Ok(sudoers) = std::fs::read_to_string("/etc/sudoers") {
-        for line in sudoers.lines() {
-            let t = line.trim();
-            if !t.starts_with('#') && t.contains("NOPASSWD") {
-                nopasswd.push(t.to_string());
-            }
-        }
-    }
-    let mut f = if nopasswd.is_empty() {
-        Finding::pass("USR-002", "sudoers NOPASSWD", "none")
-    } else {
-        Finding::warn(
-            "USR-002",
-            "sudoers NOPASSWD",
-            format!("{} entr(y/ies)", nopasswd.len()),
-        )
-    };
-    f.provenance = Some(Provenance {
-        path: "/etc/sudoers".into(),
-        line: None,
-    });
-    findings.push(f);
+    // 2. NOPASSWD sudoers entries. Read the main file and the drop-in
+    // directory; if nothing is readable, or part of it is unreadable and no
+    // entry was found, report unknown instead of "none".
+    let (sudoers, incomplete) = sudoers_sources();
+    findings.push(sudoers_finding(&sudoers, incomplete));
 
     // 3. Empty password fields in /etc/shadow (needs root)
     match std::fs::read_to_string("/etc/shadow") {
@@ -1211,5 +1309,89 @@ not a diff line
         let findings = users_effective();
         assert!(!findings.is_empty());
         assert!(findings.iter().all(|f| f.provenance.is_some()));
+    }
+
+    #[test]
+    fn sudoers_parser_flags_nopasswd_and_ignores_comments() {
+        let text = "\
+# %wheel ALL=(ALL) NOPASSWD: ALL
+root ALL=(ALL) ALL
+%wheel ALL=(ALL) NOPASSWD: ALL
+";
+        let found = parse_sudoers_nopasswd(text);
+        assert_eq!(found, vec!["%wheel ALL=(ALL) NOPASSWD: ALL"]);
+    }
+
+    #[test]
+    fn sudoers_finding_skips_when_no_source_is_readable() {
+        let f = sudoers_finding(&[], true);
+        assert_eq!(f.status, Status::Skip);
+        assert!(f
+            .value
+            .as_deref()
+            .unwrap_or_default()
+            .contains("unreadable"));
+    }
+
+    #[test]
+    fn sudoers_finding_skips_when_sources_are_partially_readable_and_clean() {
+        let sources = vec![(
+            "/etc/sudoers".to_string(),
+            "root ALL=(ALL) ALL\n".to_string(),
+        )];
+        let f = sudoers_finding(&sources, true);
+        assert_eq!(f.status, Status::Skip);
+        assert!(f
+            .value
+            .as_deref()
+            .unwrap_or_default()
+            .contains("partially unreadable"));
+    }
+
+    #[test]
+    fn sudoers_finding_warns_when_partial_scan_finds_nopasswd() {
+        let sources = vec![(
+            "/etc/sudoers".to_string(),
+            "%wheel ALL=(ALL) NOPASSWD: ALL\n".to_string(),
+        )];
+        let f = sudoers_finding(&sources, true);
+        assert_eq!(f.status, Status::Warn);
+    }
+
+    #[test]
+    fn sudoers_finding_warns_on_dropin_nopasswd() {
+        let sources = vec![
+            (
+                "/etc/sudoers".to_string(),
+                "root ALL=(ALL) ALL\n".to_string(),
+            ),
+            (
+                "/etc/sudoers.d/90-wheel".to_string(),
+                "%wheel ALL=(ALL) NOPASSWD: ALL\n".to_string(),
+            ),
+        ];
+        let f = sudoers_finding(&sources, false);
+        assert_eq!(f.status, Status::Warn);
+        assert!(f
+            .provenance
+            .as_ref()
+            .map(|p| p.path.contains("sudoers.d"))
+            .unwrap_or(false));
+    }
+
+    #[test]
+    fn sudoers_finding_passes_when_all_sources_are_clean() {
+        let sources = vec![
+            (
+                "/etc/sudoers".to_string(),
+                "root ALL=(ALL) ALL\n".to_string(),
+            ),
+            (
+                "/etc/sudoers.d/90-wheel".to_string(),
+                "%wheel ALL=(ALL) ALL\n".to_string(),
+            ),
+        ];
+        let f = sudoers_finding(&sources, false);
+        assert_eq!(f.status, Status::Pass);
     }
 }

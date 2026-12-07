@@ -87,8 +87,12 @@ Missing tools are reported as `Skip`, never as a failure.
 | ID | Check | Source |
 |---|---|---|
 | `USR-001` | Extra uid-0 accounts (only `root` should have uid 0) | `/etc/passwd` |
-| `USR-002` | `NOPASSWD` sudoers entries | `/etc/sudoers` |
+| `USR-002` | `NOPASSWD` sudoers entries | `/etc/sudoers`, `/etc/sudoers.d` |
 | `USR-003` | Empty password fields | `/etc/shadow` |
+
+`USR-002` reads `/etc/sudoers` and `/etc/sudoers.d` (skipping names with `.`
+or a trailing `~`, as sudo does). If no source is readable, or part of the set
+is unreadable and no `NOPASSWD` entry was found, it reports `Skip`, not `Pass`.
 
 ---
 
