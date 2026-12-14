@@ -183,7 +183,7 @@ file that produced the value.
 | `ssh` | `PermitRootLogin`, `PasswordAuthentication`, `PermitEmptyPasswords`, `MaxAuthTries`, `X11Forwarding`, `AllowUsers`/`AllowGroups`, `ListenAddress`, weak crypto | `sshd -T` |
 | `sysctl` | IP forwarding, ASLR, reverse-path filtering, `dmesg_restrict`, `kptr_restrict`, Yama `ptrace_scope`, TCP syncookies | `sysctl -n` |
 | `firewall` | nftables ruleset, ufw state, firewalld state | `nft list ruleset`, `ufw status`, `firewall-cmd --state` |
-| `users` | extra uid-0 accounts, `NOPASSWD` sudoers entries, empty password fields | `/etc/passwd`, `/etc/sudoers`, `/etc/sudoers.d`, `/etc/shadow` |
+| `users` | extra uid-0 accounts, `NOPASSWD` sudoers entries, empty password fields | `/etc/passwd`, `/etc/sudoers` and its active includes, `/etc/shadow` |
 | `atomic` | deployment image, signature status, pin state, `/etc` drift | `rpm-ostree status`, `bootc status --json`, `ostree admin config-diff` |
 
 📄 **[`docs/CHECKS.md`](docs/CHECKS.md)** — per-check detail and implementation
@@ -206,9 +206,10 @@ looked like.
 Each finding names **the command or file its value came from** — for example
 `(effective, sysctl -n)` or `/etc/passwd`.
 
-It does **not** yet emit a line number inside the file that set the value. That
-requires resolving include/drop-in chains and is not implemented in v0.2.2; the
-`line` field exists in the JSON and is currently always `null`.
+It does **not** yet emit a line number inside the file that set the value. The
+include graph is followed for `USR-002` detection, but per-line attribution is
+not implemented in v0.2.2; the `line` field exists in the JSON and is currently
+always `null`.
 
 ---
 
@@ -227,6 +228,11 @@ Stated plainly, so you can decide whether the tool fits:
   a grade.
 - **`Skip` is not `pass`.** If a check cannot run (missing tool, no permission),
   it says so. A report full of `skip` findings means "not checked", not "clean".
+- **Sudoers includes are bounded.** `USR-002` follows `#include`, `#includedir`,
+  `@include` and `@includedir` within depth/file/byte/directory-entry limits.
+  Unsupported syntax,
+  missing/unreadable targets, cycles and limit hits are `Skip` unless a
+  `NOPASSWD` entry was actually found.
 
 Other tools exist in this space with broader rule sets and formal compliance
 content — [`docs/COMPARISON.md`](docs/COMPARISON.md) puts the three side by side.

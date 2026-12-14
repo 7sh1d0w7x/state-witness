@@ -87,12 +87,22 @@ Missing tools are reported as `Skip`, never as a failure.
 | ID | Check | Source |
 |---|---|---|
 | `USR-001` | Extra uid-0 accounts (only `root` should have uid 0) | `/etc/passwd` |
-| `USR-002` | `NOPASSWD` sudoers entries | `/etc/sudoers`, `/etc/sudoers.d` |
+| `USR-002` | `NOPASSWD` sudoers entries | `/etc/sudoers` and its active include graph |
 | `USR-003` | Empty password fields | `/etc/shadow` |
 
-`USR-002` reads `/etc/sudoers` and `/etc/sudoers.d` (skipping names with `.`
-or a trailing `~`, as sudo does). If no source is readable, or part of the set
-is unreadable and no `NOPASSWD` entry was found, it reports `Skip`, not `Pass`.
+`USR-002` starts at `/etc/sudoers` and follows `#include`, `#includedir`,
+`@include` and `@includedir` (including quoted/escaped paths and `%h`). Relative
+paths resolve against the including file. Included directories skip names with
+`.` or a trailing `~`, as sudo does; explicitly included files are not filtered.
+
+A conventional `/etc/sudoers.d` directory is read only when the main file
+actually includes it. Inactive files are not treated as effective policy. If no
+source is readable, or any include is missing/unreadable/unsupported, a cycle or
+limit is hit, and no `NOPASSWD` entry was found, the result is `Skip`, not `Pass`.
+The include walk is bounded by depth, file count, directory entries and total
+bytes. Files are read through a canonical, no-follow handle with a hard byte
+cap; replacement of a parent directory between validation and open is outside
+the unprivileged audit threat model.
 
 ---
 

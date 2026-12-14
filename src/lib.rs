@@ -4,6 +4,10 @@
 //! CLI entry point is in `main.rs`.
 
 use serde::Serialize;
+use std::collections::HashSet;
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 /// The outcome of a single check.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -742,6 +746,36 @@ pub fn firewall_effective() -> Vec<Finding> {
     findings
 }
 
+/// Bounds for sudoers include traversal. Sudo itself permits 128 nested files;
+/// this audit is deliberately smaller and reports a limit hit as incomplete.
+const MAX_SUDOERS_DEPTH: usize = 64;
+const MAX_SUDOERS_FILES: usize = 256;
+const MAX_SUDOERS_BYTES: usize = 1_000_000;
+const MAX_SUDOERS_DIR_ENTRIES: usize = 1024;
+
+/// Open a regular file without following a final symlink. The canonical path
+/// and the handle metadata close the usual path-based check/open race for the
+/// file itself; replacement of a parent directory remains outside the
+/// unprivileged audit threat model.
+#[cfg(unix)]
+fn open_readonly_nofollow(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        // O_NOFOLLOW | O_NONBLOCK
+        options.custom_flags(0o400000 | 0o4000);
+    }
+    options.open(path)
+}
+
+#[cfg(not(unix))]
+fn open_readonly_nofollow(path: &Path) -> std::io::Result<fs::File> {
+    fs::File::open(path)
+}
+
 /// Parse `NOPASSWD` entries from a sudoers file body.
 ///
 /// Pure so the readers can be tested without touching `/etc`.
@@ -768,7 +802,7 @@ fn sudoers_finding(sources: &[(String, String)], incomplete: bool) -> Finding {
             "sudoers NOPASSWD",
             "sudoers unreadable (try as root)",
         )
-        .with_provenance("/etc/sudoers, /etc/sudoers.d");
+        .with_provenance("/etc/sudoers and active includes");
     }
 
     let nopasswd: Vec<String> = sources
@@ -782,17 +816,17 @@ fn sudoers_finding(sources: &[(String, String)], incomplete: bool) -> Finding {
             "sudoers NOPASSWD",
             "sudoers partially unreadable (try as root)",
         )
-        .with_provenance("/etc/sudoers, /etc/sudoers.d");
+        .with_provenance("/etc/sudoers and active includes");
     }
 
     let mut f = if nopasswd.is_empty() {
         Finding::pass("USR-002", "sudoers NOPASSWD", "none")
     } else {
-        Finding::warn(
-            "USR-002",
-            "sudoers NOPASSWD",
-            format!("{} entr(y/ies)", nopasswd.len()),
-        )
+        let mut value = format!("{} entr(y/ies)", nopasswd.len());
+        if incomplete {
+            value.push_str("; include graph incomplete");
+        }
+        Finding::warn("USR-002", "sudoers NOPASSWD", value)
     };
 
     let paths = sources
@@ -807,56 +841,405 @@ fn sudoers_finding(sources: &[(String, String)], incomplete: bool) -> Finding {
     f
 }
 
-/// Read `/etc/sudoers` and its drop-in directory.
-///
-/// sudo itself reads `/etc/sudoers.d/*` via `#includedir`; ignoring that
-/// directory is a false PASS on the most common place for `NOPASSWD` rules.
-/// Names containing `.` and names ending in `~` are skipped, matching sudo's
-/// `#includedir` rules for backup files.
-///
-/// Returns the readable sources and whether any existing source could not be
-/// read. A missing file or directory is not "unreadable"; it simply contributes
-/// no source.
-fn sudoers_sources() -> (Vec<(String, String)>, bool) {
-    let mut sources = Vec::new();
+#[derive(Debug)]
+struct IncludeDirective {
+    directory: bool,
+    path: String,
+}
+
+fn directive_rest<'a>(line: &'a str, directive: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(directive)?;
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        Some(rest.trim_start())
+    } else {
+        None
+    }
+}
+
+/// Parse the paths of one include directive, honouring sudoers quoting and
+/// backslash escaping. The remainder after the path may be empty or a comment.
+fn parse_include_path(input: &str) -> Result<String, ()> {
+    let input = input.trim_start();
+    if input.is_empty() {
+        return Err(());
+    }
+    let quoted = input.starts_with('"');
+    let mut chars = input.char_indices();
+    if quoted {
+        chars.next();
+    }
+    let mut out = String::new();
+    let mut escaped = false;
+    let mut closed = !quoted;
+    let mut end = None;
+
+    for (index, ch) in chars {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if quoted {
+            if ch == '"' {
+                closed = true;
+                end = Some(index + ch.len_utf8());
+                break;
+            }
+            out.push(ch);
+        } else if ch == '#' || ch.is_whitespace() {
+            end = Some(index);
+            break;
+        } else {
+            out.push(ch);
+        }
+    }
+
+    if escaped || !closed || out.is_empty() {
+        return Err(());
+    }
+    if let Some(end) = end {
+        let rest = input[end..].trim();
+        if !rest.is_empty() && !rest.starts_with('#') {
+            return Err(());
+        }
+    }
+    Ok(out)
+}
+
+/// Expand the `%h` hostname escape. Only `%h` and `%%` are supported; every
+/// other percent escape is left unresolved and marks the evidence incomplete.
+fn expand_include_path(path: &str, hostname: Option<&str>) -> Result<String, ()> {
+    let mut out = String::new();
+    let mut chars = path.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('h') => {
+                let host = hostname.ok_or(())?;
+                let short = short_hostname_from(host).ok_or(())?;
+                out.push_str(&short.replace('/', "_"));
+            }
+            Some('%') => out.push('%'),
+            _ => return Err(()),
+        }
+    }
+    Ok(out)
+}
+
+fn parse_include_directives(text: &str) -> (Vec<IncludeDirective>, bool) {
+    let mut directives = Vec::new();
     let mut incomplete = false;
 
-    match std::fs::read_to_string("/etc/sudoers") {
-        Ok(text) => sources.push(("/etc/sudoers".to_string(), text)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => incomplete = true,
+    for line in text.lines() {
+        let line = line.trim_start();
+        let found = if let Some(rest) = directive_rest(line, "#includedir") {
+            Some((true, rest))
+        } else if let Some(rest) = directive_rest(line, "#include") {
+            Some((false, rest))
+        } else if let Some(rest) = directive_rest(line, "@includedir") {
+            Some((true, rest))
+        } else {
+            directive_rest(line, "@include").map(|rest| (false, rest))
+        };
+
+        if let Some((directory, rest)) = found {
+            match parse_include_path(rest) {
+                Ok(path) => directives.push(IncludeDirective { directory, path }),
+                Err(()) => incomplete = true,
+            }
+        } else if line.starts_with('@') {
+            // An unknown @ directive may affect policy; never silently ignore it.
+            incomplete = true;
+        }
     }
 
-    match std::fs::read_dir("/etc/sudoers.d") {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(_) => {
-                        incomplete = true;
-                        continue;
-                    }
-                };
-                let path = entry.path();
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with('.') || name.contains('.') || name.ends_with('~') {
+    (directives, incomplete)
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::RootDir => out.push("/"),
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    out
+}
+
+fn short_hostname_from(name: &str) -> Option<String> {
+    name.trim()
+        .split('.')
+        .next()
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+}
+
+fn short_hostname() -> Option<String> {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .and_then(|name| short_hostname_from(&name))
+}
+
+struct SudoersResolver<'a> {
+    root: PathBuf,
+    hostname: Option<&'a str>,
+    denied: HashSet<PathBuf>,
+    sources: Vec<(String, String)>,
+    incomplete: bool,
+    seen: HashSet<PathBuf>,
+    visiting: HashSet<PathBuf>,
+    bytes: usize,
+}
+
+impl<'a> SudoersResolver<'a> {
+    fn resolve_include(&self, including: &Path, raw: &str) -> PathBuf {
+        let candidate = if Path::new(raw).is_absolute() {
+            self.root.join(raw.trim_start_matches('/'))
+        } else {
+            including.parent().unwrap_or(&self.root).join(raw)
+        };
+        normalize_path(&candidate)
+    }
+
+    fn load_file(&mut self, path: &Path, depth: usize) {
+        if depth > MAX_SUDOERS_DEPTH {
+            self.incomplete = true;
+            return;
+        }
+        let path = normalize_path(path);
+        if !path.starts_with(&self.root) || self.denied.contains(&path) {
+            self.incomplete = true;
+            return;
+        }
+
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                self.incomplete = true;
+                return;
+            }
+        };
+        if !metadata.file_type().is_file() {
+            // Directories, FIFOs and device nodes must never be opened as text.
+            self.incomplete = true;
+            return;
+        }
+        if self.sources.len() >= MAX_SUDOERS_FILES {
+            self.incomplete = true;
+            return;
+        }
+
+        let canonical = match fs::canonicalize(&path) {
+            Ok(canonical) => canonical,
+            Err(_) => {
+                self.incomplete = true;
+                return;
+            }
+        };
+        if !canonical.starts_with(&self.root) || self.denied.contains(&canonical) {
+            self.incomplete = true;
+            return;
+        }
+        if self.seen.contains(&canonical) {
+            if self.visiting.contains(&canonical) {
+                self.incomplete = true;
+            }
+            return;
+        }
+        let remaining = MAX_SUDOERS_BYTES.saturating_sub(self.bytes);
+        if metadata.len() as usize > remaining {
+            self.incomplete = true;
+            return;
+        }
+
+        // Open the canonical path without following a final symlink, then read
+        // from the handle with a hard cap. The handle metadata is authoritative;
+        // a file that grows after the metadata check still cannot exceed the
+        // remaining byte budget in memory.
+        let file = match open_readonly_nofollow(&canonical) {
+            Ok(file) => file,
+            Err(_) => {
+                self.incomplete = true;
+                return;
+            }
+        };
+        let metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                self.incomplete = true;
+                return;
+            }
+        };
+        if !metadata.file_type().is_file() || metadata.len() as usize > remaining {
+            self.incomplete = true;
+            return;
+        }
+        let mut limited = file.take(remaining as u64 + 1);
+        let mut text = String::new();
+        if limited.read_to_string(&mut text).is_err() || text.len() > remaining {
+            self.incomplete = true;
+            return;
+        }
+
+        self.bytes += text.len();
+        self.seen.insert(canonical.clone());
+        self.visiting.insert(canonical.clone());
+
+        let (directives, malformed) = parse_include_directives(&text);
+        if malformed {
+            self.incomplete = true;
+        }
+        self.sources.push((path.display().to_string(), text));
+
+        for directive in directives {
+            if self.sources.len() >= MAX_SUDOERS_FILES || self.bytes >= MAX_SUDOERS_BYTES {
+                self.incomplete = true;
+                break;
+            }
+            let raw = match expand_include_path(&directive.path, self.hostname) {
+                Ok(path) => path,
+                Err(()) => {
+                    self.incomplete = true;
                     continue;
                 }
-                if !path.is_file() {
-                    continue;
-                }
-                match std::fs::read_to_string(&path) {
-                    Ok(text) => sources.push((path.display().to_string(), text)),
-                    Err(_) => incomplete = true,
-                }
+            };
+            let target = self.resolve_include(&canonical, &raw);
+            if directive.directory {
+                self.load_dir(&target, depth);
+            } else {
+                self.load_file(&target, depth + 1);
             }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => incomplete = true,
+
+        self.visiting.remove(&canonical);
     }
 
-    (sources, incomplete)
+    fn load_dir(&mut self, path: &Path, depth: usize) {
+        if depth > MAX_SUDOERS_DEPTH {
+            self.incomplete = true;
+            return;
+        }
+        let path = normalize_path(path);
+        if !path.starts_with(&self.root) || self.denied.contains(&path) {
+            self.incomplete = true;
+            return;
+        }
+
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                self.incomplete = true;
+                return;
+            }
+        };
+        if !metadata.is_dir() {
+            self.incomplete = true;
+            return;
+        }
+        let canonical = match fs::canonicalize(&path) {
+            Ok(canonical) => canonical,
+            Err(_) => {
+                self.incomplete = true;
+                return;
+            }
+        };
+        if !canonical.starts_with(&self.root) || self.denied.contains(&canonical) {
+            self.incomplete = true;
+            return;
+        }
+
+        let entries = match fs::read_dir(&canonical) {
+            Ok(entries) => entries,
+            Err(_) => {
+                self.incomplete = true;
+                return;
+            }
+        };
+        let mut files = Vec::new();
+        let mut entries_seen = 0usize;
+        for entry in entries {
+            entries_seen += 1;
+            if entries_seen > MAX_SUDOERS_DIR_ENTRIES {
+                self.incomplete = true;
+                break;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    self.incomplete = true;
+                    continue;
+                }
+            };
+            let name = entry.file_name();
+            let name_text = name.to_string_lossy();
+            if name_text.starts_with('.') || name_text.contains('.') || name_text.ends_with('~') {
+                continue;
+            }
+            files.push((name, entry.path()));
+        }
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+
+        for (_, child) in files {
+            if self.sources.len() >= MAX_SUDOERS_FILES || self.bytes >= MAX_SUDOERS_BYTES {
+                self.incomplete = true;
+                break;
+            }
+            self.load_file(&child, depth + 1);
+        }
+    }
+}
+
+/// Read the effective sudoers include graph under a filesystem root.
+///
+/// `denied` is a deterministic test seam for permission failures: paths in it
+/// behave as unreadable without relying on the test process's uid. Production
+/// callers pass an empty slice.
+fn sudoers_sources_from(
+    root: &Path,
+    hostname: Option<&str>,
+    denied: &[PathBuf],
+) -> (Vec<(String, String)>, bool) {
+    let root = match fs::canonicalize(root) {
+        Ok(root) => root,
+        Err(_) => return (Vec::new(), true),
+    };
+    let mut resolver = SudoersResolver {
+        root,
+        hostname,
+        denied: denied.iter().map(|path| normalize_path(path)).collect(),
+        sources: Vec::new(),
+        incomplete: false,
+        seen: HashSet::new(),
+        visiting: HashSet::new(),
+        bytes: 0,
+    };
+    resolver.load_file(&resolver.root.join("etc/sudoers"), 0);
+    (resolver.sources, resolver.incomplete)
+}
+
+/// Read `/etc/sudoers` and its active include graph.
+///
+/// sudo reads drop-ins only through `#include`/`#includedir` (or the `@`
+/// spellings). A conventional `/etc/sudoers.d` directory is not effective
+/// policy unless the main file includes it. Unreadable or unsupported evidence
+/// is marked incomplete; the caller turns that into `Skip` when no
+/// `NOPASSWD` entry was found.
+fn sudoers_sources() -> (Vec<(String, String)>, bool) {
+    let hostname = short_hostname();
+    sudoers_sources_from(Path::new("/"), hostname.as_deref(), &[])
 }
 
 /// Run the users & sudo effective-state checks.
@@ -950,6 +1333,64 @@ pub fn users_effective() -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "state-witness-sudoers-{}-{}",
+                std::process::id(),
+                TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).expect("create sudoers fixture root");
+            let path = fs::canonicalize(path).expect("canonicalize sudoers fixture root");
+            Self(path)
+        }
+
+        fn path(&self, relative: &str) -> PathBuf {
+            self.0.join(relative)
+        }
+
+        fn mkdir(&self, relative: &str) {
+            fs::create_dir_all(self.path(relative)).expect("create fixture directory");
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.path(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("create fixture parent");
+            }
+            fs::write(path, text).expect("write fixture file");
+        }
+
+        fn scan(
+            &self,
+            hostname: Option<&str>,
+            denied: &[PathBuf],
+        ) -> (Vec<(String, String)>, bool) {
+            sudoers_sources_from(&self.0, hostname, denied)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn source_paths(sources: &[(String, String)]) -> Vec<&str> {
+        sources.iter().map(|(path, _)| path.as_str()).collect()
+    }
+
+    fn has_source(sources: &[(String, String)], suffix: &str) -> bool {
+        sources.iter().any(|(path, _)| path.ends_with(suffix))
+    }
 
     #[test]
     fn finding_constructors_set_status() {
@@ -1356,6 +1797,24 @@ root ALL=(ALL) ALL
         )];
         let f = sudoers_finding(&sources, true);
         assert_eq!(f.status, Status::Warn);
+        assert!(f
+            .value
+            .as_deref()
+            .unwrap_or_default()
+            .contains("include graph incomplete"));
+    }
+
+    #[test]
+    fn sudoers_finding_does_not_echo_rule_text() {
+        let sources = vec![(
+            "/etc/sudoers".to_string(),
+            "%wheel ALL=(ALL) NOPASSWD: ALL\n".to_string(),
+        )];
+        let f = sudoers_finding(&sources, false);
+        let value = f.value.unwrap_or_default();
+        assert!(!value.contains("wheel"));
+        assert!(!value.contains("NOPASSWD"));
+        assert_eq!(f.provenance.expect("provenance").path, "/etc/sudoers");
     }
 
     #[test]
@@ -1393,5 +1852,372 @@ root ALL=(ALL) ALL
         ];
         let f = sudoers_finding(&sources, false);
         assert_eq!(f.status, Status::Pass);
+    }
+
+    #[test]
+    fn sudoers_include_directives_are_followed() {
+        let root = TempRoot::new();
+        root.write(
+            "etc/sudoers",
+            "@include /etc/inc1\n#include inc2\n@includedir /etc/drop1\n#includedir drop2\n",
+        );
+        root.write("etc/inc1", "%wheel ALL=(ALL) NOPASSWD: ALL\n");
+        root.write("etc/inc2", "root ALL=(ALL) ALL\n");
+        root.write("etc/drop1/20-b", "root ALL=(ALL) ALL\n");
+        root.write("etc/drop1/10-a", "root ALL=(ALL) ALL\n");
+        root.write("etc/drop2/50-b", "# clean\n");
+
+        let (sources, incomplete) = root.scan(Some("testhost"), &[]);
+        assert!(!incomplete);
+        assert!(has_source(&sources, "etc/inc1"));
+        assert!(has_source(&sources, "etc/inc2"));
+        assert!(has_source(&sources, "etc/drop1/10-a"));
+        assert!(has_source(&sources, "etc/drop1/20-b"));
+        assert!(has_source(&sources, "etc/drop2/50-b"));
+        let paths = source_paths(&sources);
+        let pos = |suffix: &str| {
+            paths
+                .iter()
+                .position(|path| path.ends_with(suffix))
+                .expect("included source")
+        };
+        assert!(pos("etc/drop1/10-a") < pos("etc/drop1/20-b"));
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Warn);
+    }
+
+    #[test]
+    fn relative_nested_includes_are_followed() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include sub/one\n");
+        root.write("etc/sub/one", "#include two\n");
+        root.write("etc/sub/two", "%wheel ALL=(ALL) NOPASSWD: ALL\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(!incomplete);
+        assert!(has_source(&sources, "etc/sub/two"));
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Warn);
+    }
+
+    #[test]
+    fn quoted_and_escaped_include_paths_are_supported() {
+        let root = TempRoot::new();
+        root.write(
+            "etc/sudoers",
+            "@include \"/etc/path with space\"\n#include /etc/other\\ path\n",
+        );
+        root.write("etc/path with space", "%wheel ALL=(ALL) NOPASSWD: ALL\n");
+        root.write("etc/other path", "root ALL=(ALL) ALL\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(!incomplete);
+        assert!(has_source(&sources, "etc/path with space"));
+        assert!(has_source(&sources, "etc/other path"));
+    }
+
+    #[test]
+    fn quoted_backslash_and_quote_are_literal_in_paths() {
+        let root = TempRoot::new();
+        root.write(
+            "etc/sudoers",
+            r#"@include "/etc/back\\slash"
+@include "/etc/quote\"name"
+"#,
+        );
+        root.write("etc/back\\slash", "root ALL=(ALL) ALL\n");
+        root.write("etc/quote\"name", "root ALL=(ALL) ALL\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(!incomplete);
+        assert!(has_source(&sources, "etc/back\\slash"));
+        assert!(has_source(&sources, "etc/quote\"name"));
+    }
+
+    #[test]
+    fn hostname_substitution_is_expanded() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include /etc/sudoers.%h\n");
+        root.write("etc/sudoers.testhost", "%wheel ALL=(ALL) NOPASSWD: ALL\n");
+
+        let (sources, incomplete) = root.scan(Some("testhost"), &[]);
+        assert!(!incomplete);
+        assert!(has_source(&sources, "etc/sudoers.testhost"));
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Warn);
+    }
+
+    #[test]
+    fn short_hostname_uses_first_label_and_replaces_separators() {
+        assert_eq!(
+            short_hostname_from("testhost.example.com"),
+            Some("testhost".to_string())
+        );
+        assert_eq!(
+            short_hostname_from("testhost."),
+            Some("testhost".to_string())
+        );
+        assert_eq!(short_hostname_from(".example"), None);
+        assert_eq!(
+            expand_include_path("/etc/%h", Some("testhost.example.com")),
+            Ok("/etc/testhost".to_string())
+        );
+        assert_eq!(
+            expand_include_path("/etc/%h", Some("test/host.example.com")),
+            Ok("/etc/test_host".to_string())
+        );
+    }
+
+    #[test]
+    fn include_path_comments_are_not_part_of_the_path() {
+        let root = TempRoot::new();
+        root.write(
+            "etc/sudoers",
+            "@include /etc/included#comment\n@include \"/etc/quoted\" # comment\n",
+        );
+        root.write("etc/included", "%wheel ALL=(ALL) NOPASSWD: ALL\n");
+        root.write("etc/included#comment", "root ALL=(ALL) ALL\n");
+        root.write("etc/quoted", "root ALL=(ALL) ALL\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(!incomplete);
+        assert!(has_source(&sources, "etc/included"));
+        assert!(!has_source(&sources, "etc/included#comment"));
+        assert!(has_source(&sources, "etc/quoted"));
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Warn);
+    }
+
+    #[test]
+    fn unsupported_hostname_escape_marks_evidence_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include /etc/sudoers.%H\n");
+
+        let (sources, incomplete) = root.scan(Some("testhost"), &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn unavailable_hostname_and_malformed_paths_are_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include /etc/sudoers.%h\n");
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include \"unterminated\n");
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn missing_include_marks_evidence_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include /etc/missing\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn missing_includedir_marks_evidence_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@includedir /etc/missing.d\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn nopasswd_with_incomplete_include_warns_and_retains_evidence() {
+        let root = TempRoot::new();
+        root.write(
+            "etc/sudoers",
+            "%wheel ALL=(ALL) NOPASSWD: ALL\n@include /etc/missing\n",
+        );
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        let finding = sudoers_finding(&sources, incomplete);
+        assert_eq!(finding.status, Status::Warn);
+        assert!(finding
+            .value
+            .as_deref()
+            .unwrap_or_default()
+            .contains("include graph incomplete"));
+        assert!(finding
+            .provenance
+            .as_ref()
+            .map(|p| p.path.ends_with("etc/sudoers"))
+            .unwrap_or(false));
+    }
+
+    #[test]
+    fn missing_main_file_is_incomplete_and_does_not_read_inactive_dropin() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers.d/90-wheel", "%wheel ALL=(ALL) NOPASSWD: ALL\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert!(sources.is_empty());
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn simulated_unreadable_include_marks_evidence_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include /etc/secret\n");
+        root.write("etc/secret", "root ALL=(ALL) ALL\n");
+        let denied = vec![root.path("etc/secret")];
+
+        let (sources, incomplete) = root.scan(None, &denied);
+        assert!(incomplete);
+        assert!(!has_source(&sources, "etc/secret"));
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn inactive_conventional_dropin_is_not_effective_policy() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "root ALL=(ALL) ALL\n");
+        root.write("etc/sudoers.d/90-wheel", "%wheel ALL=(ALL) NOPASSWD: ALL\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(!incomplete);
+        assert_eq!(source_paths(&sources).len(), 1);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Pass);
+    }
+
+    #[test]
+    fn includedir_skips_backups_but_explicit_files_are_read() {
+        let root = TempRoot::new();
+        root.write(
+            "etc/sudoers",
+            "@includedir /etc/sudoers.d\n#include /etc/sudoers.d/explicit.conf\n",
+        );
+        root.write("etc/sudoers.d/90-wheel", "root ALL=(ALL) ALL\n");
+        root.write(
+            "etc/sudoers.d/90-wheel.bak",
+            "%wheel ALL=(ALL) NOPASSWD: ALL\n",
+        );
+        root.write("etc/sudoers.d/.hidden", "%wheel ALL=(ALL) NOPASSWD: ALL\n");
+        root.write(
+            "etc/sudoers.d/explicit.conf",
+            "%wheel ALL=(ALL) NOPASSWD: ALL\n",
+        );
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(!incomplete);
+        assert!(has_source(&sources, "etc/sudoers.d/90-wheel"));
+        assert!(has_source(&sources, "etc/sudoers.d/explicit.conf"));
+        assert!(!has_source(&sources, "etc/sudoers.d/90-wheel.bak"));
+        assert!(!has_source(&sources, "etc/sudoers.d/.hidden"));
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Warn);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_and_directory_targets_are_incomplete() {
+        let root = TempRoot::new();
+        root.write(
+            "etc/sudoers",
+            "@include /etc/special\n@include /etc/directory\n",
+        );
+        root.mkdir("etc/directory");
+        std::os::unix::fs::symlink("/dev/null", root.path("etc/special"))
+            .expect("create escape symlink");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert!(!has_source(&sources, "etc/special"));
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn include_cycles_are_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include a\n");
+        root.write("etc/a", "@include sudoers\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn depth_limit_is_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include f0\n");
+        for index in 0..=MAX_SUDOERS_DEPTH {
+            root.write(
+                &format!("etc/f{index}"),
+                &format!("@include f{}\n", index + 1),
+            );
+        }
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn file_limit_is_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@includedir /etc/many\n");
+        root.mkdir("etc/many");
+        for index in 0..=MAX_SUDOERS_FILES {
+            root.write(&format!("etc/many/{index:04}"), "root ALL=(ALL) ALL\n");
+        }
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn directory_entry_limit_is_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@includedir /etc/many\n");
+        root.mkdir("etc/many");
+        for index in 0..=MAX_SUDOERS_DIR_ENTRIES {
+            root.write(&format!("etc/many/{index:05}.bak"), "root ALL=(ALL) ALL\n");
+        }
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn byte_limit_is_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include /etc/big\n");
+        root.write("etc/big", &"x".repeat(MAX_SUDOERS_BYTES + 1));
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn unsupported_directives_are_incomplete() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@unknown /etc/x\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Skip);
+    }
+
+    #[test]
+    fn clean_include_graph_passes() {
+        let root = TempRoot::new();
+        root.write("etc/sudoers", "@include /etc/clean\n");
+        root.write("etc/clean", "root ALL=(ALL) ALL\n");
+
+        let (sources, incomplete) = root.scan(None, &[]);
+        assert!(!incomplete);
+        assert_eq!(sudoers_finding(&sources, incomplete).status, Status::Pass);
     }
 }

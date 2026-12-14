@@ -11,6 +11,15 @@ Versioning: [SemVer](https://semver.org/).
 - GitHub release workflow: pushing a `v*` tag builds the static musl binary,
   writes its SHA-256 and uploads both to the release (or replaces existing assets).
 
+### Fixed
+- `USR-002` now starts at `/etc/sudoers` and follows a bounded include graph:
+  `#include`, `#includedir`, `@include` and `@includedir`, including relative,
+  quoted, escaped and `%h` paths. Missing/unreadable includes, unsupported
+  syntax, cycles and traversal limits produce `Skip` when no `NOPASSWD` entry is
+  found; inactive `/etc/sudoers.d` files are no longer treated as effective.
+  Reads are byte-capped through a canonical no-follow handle, and directory
+  enumeration is bounded.
+
 ## [0.2.2] - 2026-11-09
 
 ### Fixed
