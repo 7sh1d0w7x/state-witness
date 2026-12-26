@@ -10,34 +10,134 @@ inputs:
     required: false
     default: sysctl
   args:
-    description: "Extra arguments (default: --json)"
+    description: "Extra flags separated by spaces: --json and/or --quiet (default: --json)"
     required: false
     default: --json
   version:
-    description: "Release tag, or latest"
+    description: "Release tag (for example v0.2.2), or latest"
     required: false
     default: latest
   fail-on-findings:
-    description: "Fail the step when the tool exits 1"
+    description: "Fail the step when the tool exits 1; operational failures (exit 2/unexpected) always fail"
     required: false
     default: "true"
 runs:
   using: composite
   steps:
     - shell: bash
+      env:
+        STATE_WITNESS_COMMAND: ${{ inputs.command }}
+        STATE_WITNESS_ARGS: ${{ inputs.args }}
+        STATE_WITNESS_VERSION: ${{ inputs.version }}
+        STATE_WITNESS_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
       run: |
         set -euo pipefail
-        version="${{ inputs.version }}"
-        if [ "$version" = "latest" ]; then
-          base="https://github.com/7sh1d0w7x/state-witness/releases/latest/download"
-        else
-          base="https://github.com/7sh1d0w7x/state-witness/releases/download/${version}"
+
+        cleanup() {
+          if [ -n "${workdir:-}" ] && [ -d "$workdir" ]; then
+            rm -rf -- "$workdir" || true
+          fi
+        }
+        trap cleanup EXIT
+
+        fail() {
+          printf 'state-witness: %s\n' "$*" >&2
+          exit 2
+        }
+
+        fail_on_findings="${STATE_WITNESS_FAIL_ON_FINDINGS:-}"
+        case "$fail_on_findings" in
+          true|false) ;;
+          *) fail "invalid fail-on-findings value (expected true or false)" ;;
+        esac
+
+        command="${STATE_WITNESS_COMMAND:-}"
+        case "$command" in
+          ssh|sysctl|firewall|users|atomic) ;;
+          *) fail "invalid command (expected ssh, sysctl, firewall, users or atomic)" ;;
+        esac
+
+        version="${STATE_WITNESS_VERSION:-}"
+        if [ "$version" != "latest" ]; then
+          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            fail "invalid version (expected latest or a vX.Y.Z tag)"
+          fi
         fi
-        bin="${RUNNER_TEMP}/state-witness"
-        curl -fsSL "${base}/state-witness-x86_64-linux-musl" -o "$bin"
-        chmod +x "$bin"
-        if [ "${{ inputs.fail-on-findings }}" = "false" ]; then
-          "$bin" "${{ inputs.command }}" ${{ inputs.args }} || true
-        else
-          "$bin" "${{ inputs.command }}" ${{ inputs.args }}
+
+        if [[ "${STATE_WITNESS_ARGS:-}" == *$'\n'* || "${STATE_WITNESS_ARGS:-}" == *$'\r'* ]]; then
+          fail "invalid args (newlines are not allowed)"
         fi
+
+        args=()
+        if [ -n "${STATE_WITNESS_ARGS:-}" ]; then
+          read -r -a raw_args <<< "$STATE_WITNESS_ARGS"
+          for arg in "${raw_args[@]}"; do
+            case "$arg" in
+              --json|--quiet) args+=("$arg") ;;
+              *) fail "invalid args token (allowed: --json, --quiet)" ;;
+            esac
+          done
+        fi
+
+        case "$version" in
+          latest)
+            base="https://github.com/7sh1d0w7x/state-witness/releases/latest/download"
+            ;;
+          *)
+            base="https://github.com/7sh1d0w7x/state-witness/releases/download/${version}"
+            ;;
+        esac
+
+        tmp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+        workdir="$(mktemp -d "$tmp_root/state-witness-action.XXXXXX")"
+        binary="$workdir/state-witness-x86_64-linux-musl"
+        checksum="$workdir/state-witness-x86_64-linux-musl.sha256"
+
+        if ! curl -fsSL --proto '=https' --proto-redir '=https' \
+          "${base}/state-witness-x86_64-linux-musl" -o "$binary"; then
+          fail "failed to download the state-witness release binary"
+        fi
+
+        if ! curl -fsSL --proto '=https' --proto-redir '=https' \
+          "${base}/state-witness-x86_64-linux-musl.sha256" -o "$checksum"; then
+          fail "failed to download the state-witness checksum"
+        fi
+
+        expected_hash=""
+        checksum_lines=0
+        while IFS= read -r line || [ -n "$line" ]; do
+          checksum_lines=$((checksum_lines + 1))
+          if [ "$checksum_lines" -eq 1 ]; then
+            if [[ "$line" =~ ^([0-9a-fA-F]{64})[[:space:]]+\*?state-witness-x86_64-linux-musl$ ]]; then
+              expected_hash="${BASH_REMATCH[1]}"
+            fi
+          fi
+        done < "$checksum"
+
+        if [ "$checksum_lines" -ne 1 ] || [ -z "$expected_hash" ]; then
+          fail "malformed checksum file (expected one line: '<sha256>  state-witness-x86_64-linux-musl')"
+        fi
+
+        expected_hash="$(printf '%s' "$expected_hash" | tr '[:upper:]' '[:lower:]')"
+        if ! actual_hash="$(sha256sum "$binary" | cut -d ' ' -f 1)"; then
+          fail "failed to compute SHA-256 of the downloaded binary"
+        fi
+        actual_hash="$(printf '%s' "$actual_hash" | tr '[:upper:]' '[:lower:]')"
+
+        if [ "$actual_hash" != "$expected_hash" ]; then
+          fail "checksum mismatch for the downloaded state-witness binary"
+        fi
+
+        chmod +x "$binary"
+
+        status=0
+        if [ "${#args[@]}" -gt 0 ]; then
+          "$binary" "$command" "${args[@]}" || status=$?
+        else
+          "$binary" "$command" || status=$?
+        fi
+
+        if [ "$fail_on_findings" = "false" ] && [ "$status" -eq 1 ]; then
+          status=0
+        fi
+        exit "$status"

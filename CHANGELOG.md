@@ -10,8 +10,14 @@ Versioning: [SemVer](https://semver.org/).
 ### Added
 - GitHub release workflow: pushing a `v*` tag builds the static musl binary,
   writes its SHA-256 and uploads both to the release (or replaces existing assets).
+- Composite action regression tests (`tests/test_action.py`).
 
 ### Fixed
+- Composite action hardening: all inputs are passed through environment
+  variables, `command`, `args`, `version` and `fail-on-findings` are validated
+  before download, the release binary's SHA-256 checksum is verified before
+  execution, and only exit 1 is suppressed when `fail-on-findings: false`.
+  Operational errors (exit 2) and unexpected exits are preserved.
 - `USR-002` now starts at `/etc/sudoers` and follows a bounded include graph:
   `#include`, `#includedir`, `@include` and `@includedir`, including relative,
   quoted, escaped and `%h` paths. Missing/unreadable includes, unsupported
