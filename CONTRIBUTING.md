@@ -28,6 +28,7 @@ This project is **human-owned**. AI tools are welcome as *assistants*, but the h
    cargo fmt --check
    cargo clippy --all-targets -- -D warnings
    cargo test
+   python3 -m unittest discover -s tests -p 'test_action.py' -v
    ```
 4. **Small, focused PRs.** One change per PR.
 

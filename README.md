@@ -119,17 +119,45 @@ check returns `Skip` **with a reason** — never a failure.
 
 ### In CI
 
-A composite action wraps the release binary; the step fails on findings (exit 1).
+A composite action downloads the release binary and its published checksum,
+verifies SHA-256 before executing it, then runs one check. The step fails on
+findings (exit 1). The hardened action is not part of the `v0.2.2` release;
+older tags predate these checks. Pin a reviewed full commit SHA (the example
+pins the hardening commit); `@main` is mutable.
 
 ```yaml
-- uses: 7sh1d0w7x/state-witness@main
+- uses: 7sh1d0w7x/state-witness@5fa78c8df6ae3e947a44cb6abba9f6d616d62af3
   with:
     command: ssh
     args: --json
 ```
 
-`fail-on-findings: false` reports without failing. `version: latest` (the
-default) follows the latest release; pin a tag once the action ships in one.
+`command` accepts `ssh`, `sysctl`, `firewall`, `users` or `atomic`; `args`
+accepts space-separated `--json` and/or `--quiet` (default `--json`); `version`
+accepts `latest` or a `vX.Y.Z` tag. `fail-on-findings: false` suppresses only
+exit 1 (`fail-on-findings: true` is the default). Invalid inputs, download
+failures, checksum failures, exit 2 and unexpected exit codes always fail the
+step.
+
+The checksum verifies the downloaded binary against the SHA-256 asset in the
+same GitHub release; it is an integrity check, not a signature, and does not by
+itself establish publisher authenticity. Consumer-side verification in the
+composite action is checksum-only today: the release pipeline attaches a build
+provenance attestation bundle, but verifying that attestation in the action is
+not implemented yet (tracked as SW-SUPPLY-003). `version: latest` (the default)
+follows the latest release; pin a release tag for reproducible CI.
+
+The repository workflows pin external Actions to full commit SHAs, declare
+least-privilege `GITHUB_TOKEN` permissions (`contents: read` in CI and the
+release build job; only `id-token: write` and `attestations: write` in the
+attestation job; `contents: write` only in the publish job), and disable
+persisted checkout credentials. The release pipeline validates the pushed tag
+against `Cargo.toml`, verifies the freshly built binary reports that version,
+builds and tests the binary once, creates a GitHub Artifact Attestation in a
+separate job, and publishes a draft release only after verifying the checksum,
+attestation bundle, and certificate repository ID. Release immutability must be
+enabled in repository settings; workflow YAML alone cannot enforce it. The Rust
+toolchain stays on the intentionally mutable `stable` policy.
 
 ### Exit codes
 

@@ -382,6 +382,19 @@ class ActionDefinitionTests(unittest.TestCase):
         self.assertIn("runs-on: ubuntu-latest", ci)
         self.assertIn("runs-on: ubuntu-latest", release)
 
+    def test_readme_pins_action_and_documents_checksum_limit(self):
+        readme = README.read_text(encoding="utf-8")
+        self.assertNotIn("state-witness@main", readme)
+        refs = re.findall(
+            r"uses:\s*7sh1d0w7x/state-witness@([^\s]+)", readme
+        )
+        self.assertEqual(len(refs), 1)
+        self.assertRegex(refs[0], r"^[0-9a-f]{40}$")
+        self.assertIn("SW-SUPPLY-003", readme)
+        self.assertIn("checksum-only", readme)
+        self.assertIn("not part of the `v0.2.2` release", readme)
+
+
 class ReleasePipelineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
