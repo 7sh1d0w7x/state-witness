@@ -8,8 +8,16 @@ Versioning: [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- GitHub release workflow: pushing a `v*` tag builds the static musl binary,
-  writes its SHA-256 and uploads both to the release (or replaces existing assets).
+- GitHub release workflow: pushing a `v*` tag validates that the exact tag
+  matches the `Cargo.toml` package version, builds and tests the static musl
+  binary once, verifies the freshly built binary reports that version, creates a
+  GitHub Artifact Attestation (SLSA build provenance) in a separate attestation
+  job, verifies the artifact checksum, attestation bundle, and certificate
+  repository ID, and publishes the binary, SHA-256 checksum, and attestation
+  bundle through a draft release. Repository-level release immutability must be
+  enabled to lock the published tag and assets. The composite action still
+  verifies checksums only; consumer-side attestation verification is tracked as
+  SW-SUPPLY-003.
 - Composite action regression tests (`tests/test_action.py`) and a CI smoke test
   against the locally built release binary; CI requires that smoke test to run
   rather than skip.
@@ -23,6 +31,12 @@ Versioning: [SemVer](https://semver.org/).
 - CI workflow now pins external Actions to verified commit SHAs, declares
   `contents: read` permissions, disables persisted checkout credentials, and
   requires the local-build action smoke test to run instead of skipping.
+- Release workflow now pins external Actions to verified commit SHAs and
+  declares least-privilege `GITHUB_TOKEN` permissions (`contents: read` for the
+  build job; `id-token: write` and `attestations: write` only on the attestation
+  job; `contents: write` only on the publish job), with persisted checkout
+  credentials disabled. The Rust toolchain remains the intentionally mutable
+  `stable` policy, now stated explicitly.
 - `USR-002` now starts at `/etc/sudoers` and follows a bounded include graph:
   `#include`, `#includedir`, `@include` and `@includedir`, including relative,
   quoted, escaped and `%h` paths. Missing/unreadable includes, unsupported

@@ -5,17 +5,56 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ASSET_NAME: state-witness-x86_64-linux-musl
+  CHECKSUM_NAME: state-witness-x86_64-linux-musl.sha256
+  BUNDLE_NAME: state-witness-x86_64-linux-musl.sigstore.json
 
 jobs:
-  release:
+  build:
+    name: Build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      source_commit: ${{ steps.source.outputs.commit }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+
+      - name: Validate release tag against package version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(python3 - <<'PY'
+          import tomllib
+
+          with open("Cargo.toml", "rb") as fh:
+              print(tomllib.load(fh)["package"]["version"])
+          PY
+          )"
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            printf 'state-witness: release tag %s does not match Cargo.toml package version %s (expected v%s)\n' \
+              "$RELEASE_TAG" "$version" "$version" >&2
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
           targets: x86_64-unknown-linux-musl
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Test
         run: cargo test --all
@@ -23,22 +62,214 @@ jobs:
       - name: Build static binary
         run: cargo build --release --target x86_64-unknown-linux-musl
 
+      - name: Verify built binary version
+        run: |
+          set -euo pipefail
+          version="$(python3 - <<'PY'
+          import tomllib
+
+          with open("Cargo.toml", "rb") as fh:
+              print(tomllib.load(fh)["package"]["version"])
+          PY
+          )"
+          binary="target/x86_64-unknown-linux-musl/release/state-witness"
+          reported="$("$binary" version)"
+          expected="state-witness $version"
+          if [ "$reported" != "$expected" ]; then
+            printf 'state-witness: built binary reported %s (expected %s)\n' \
+              "$reported" "$expected" >&2
+            exit 1
+          fi
+
+      - name: Record source commit
+        id: source
+        run: |
+          set -euo pipefail
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Package
         run: |
+          set -euo pipefail
           cp target/x86_64-unknown-linux-musl/release/state-witness \
-            state-witness-x86_64-linux-musl
-          sha256sum state-witness-x86_64-linux-musl \
-            > state-witness-x86_64-linux-musl.sha256
-          file state-witness-x86_64-linux-musl
+            "$ASSET_NAME"
+          sha256sum "$ASSET_NAME" > "$CHECKSUM_NAME"
+          file "$ASSET_NAME"
 
-      - name: Publish
+      - name: Upload build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-build
+          path: |
+            state-witness-x86_64-linux-musl
+            state-witness-x86_64-linux-musl.sha256
+          if-no-files-found: error
+
+  attest:
+    name: Attest
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-build
+          path: dist
+          digest-mismatch: error
+
+      - name: Verify build artifact checksum
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          test -f "$ASSET_NAME"
+          test -f "$CHECKSUM_NAME"
+          sha256sum -c "$CHECKSUM_NAME"
+
+      - name: Generate build provenance attestation
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/state-witness-x86_64-linux-musl
+
+      - name: Stage attestation bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -f "$BUNDLE_PATH"
+          cp -- "$BUNDLE_PATH" "dist/$BUNDLE_NAME"
+
+      - name: Upload attestation bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-attestation
+          path: dist/state-witness-x86_64-linux-musl.sigstore.json
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [build, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-build
+          path: dist
+          digest-mismatch: error
+
+      - name: Download attestation bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-attestation
+          path: dist
+          digest-mismatch: error
+
+      - name: Check GitHub CLI version
+        run: |
+          set -euo pipefail
+          version="$(gh version | awk 'NR==1 {print $3}')"
+          if ! printf '%s\n' "2.102.0" "$version" | sort -V -C; then
+            echo "gh >= 2.102.0 is required (found ${version:-unknown})" >&2
+            exit 1
+          fi
+
+      - name: Verify artifact and attestation before publishing
+        env:
+          SOURCE_COMMIT: ${{ needs.build.outputs.source_commit }}
+          EXPECTED_REPOSITORY_ID: "1401602481"
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_COMMIT"
+          test -f "dist/$ASSET_NAME"
+          test -f "dist/$CHECKSUM_NAME"
+          test -f "dist/$BUNDLE_NAME"
+          (cd dist && sha256sum -c "$CHECKSUM_NAME")
+          result="$(mktemp "${RUNNER_TEMP:-/tmp}/state-witness-attestation.XXXXXX.json")"
+          trap 'rm -f -- "$result"' EXIT
+          gh attestation verify "dist/$ASSET_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --bundle "dist/$BUNDLE_NAME" \
+            --predicate-type https://slsa.dev/provenance/v1 \
+            --cert-oidc-issuer https://token.actions.githubusercontent.com \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --signer-digest "$SOURCE_COMMIT" \
+            --source-ref "refs/tags/$GITHUB_REF_NAME" \
+            --source-digest "$SOURCE_COMMIT" \
+            --deny-self-hosted-runners \
+            --format json > "$result"
+          python3 - "$result" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          expected = os.environ.get("EXPECTED_REPOSITORY_ID", "")
+          if re.fullmatch(r"[0-9]+", expected) is None:
+              print("state-witness: expected repository ID is not configured", file=sys.stderr)
+              sys.exit(1)
+
+          try:
+              with open(sys.argv[1], encoding="utf-8") as fh:
+                  entries = json.load(fh)
+          except (OSError, json.JSONDecodeError) as exc:
+              print(f"state-witness: invalid attestation verification JSON: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          if not isinstance(entries, list) or len(entries) != 1:
+              print("state-witness: expected exactly one verified attestation certificate", file=sys.stderr)
+              sys.exit(1)
+
+          entry = entries[0]
+          if not isinstance(entry, dict):
+              print("state-witness: malformed verified attestation entry", file=sys.stderr)
+              sys.exit(1)
+          result = entry.get("verificationResult")
+          if not isinstance(result, dict):
+              print("state-witness: missing verificationResult in verified attestation", file=sys.stderr)
+              sys.exit(1)
+          signature = result.get("signature")
+          if not isinstance(signature, dict):
+              print("state-witness: missing signature in verified attestation", file=sys.stderr)
+              sys.exit(1)
+          certificate = signature.get("certificate")
+          if not isinstance(certificate, dict) or not certificate:
+              print("state-witness: missing certificate in verified attestation", file=sys.stderr)
+              sys.exit(1)
+          repository_id = certificate.get("sourceRepositoryIdentifier")
+          if not isinstance(repository_id, str) or re.fullmatch(r"[0-9]+", repository_id) is None:
+              print("state-witness: missing or malformed certificate sourceRepositoryIdentifier", file=sys.stderr)
+              sys.exit(1)
+          if repository_id != expected:
+              print(
+                  f"state-witness: certificate repository ID {repository_id!r} does not match expected {expected!r}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
+
+      - name: Publish draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          gh release view "$tag" >/dev/null 2>&1 || \
-            gh release create "$tag" --title "$tag" --generate-notes
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists; refusing to modify it" >&2
+            exit 1
+          fi
+          gh release create "$tag" \
+            --draft \
+            --verify-tag \
+            --title "$tag" \
+            --generate-notes
           gh release upload "$tag" \
-            state-witness-x86_64-linux-musl \
-            state-witness-x86_64-linux-musl.sha256 \
-            --clobber
+            "dist/$ASSET_NAME" \
+            "dist/$CHECKSUM_NAME" \
+            "dist/$BUNDLE_NAME"
+          gh release edit "$tag" --draft=false
