@@ -269,6 +269,26 @@ class ActionDefinitionTests(unittest.TestCase):
             self.assertIn(variable, script)
         self.assertNotRegex(script, r"(?m)(^|[;&|]\s*)eval\b")
 
+    def test_ci_workflow_tests_the_local_build(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+        build_index = text.index("cargo build --release")
+        test_command = "python3 -m unittest discover -s tests -p 'test_action.py' -v"
+        self.assertIn(test_command, text)
+        self.assertGreater(text.index(test_command), build_index)
+        self.assertNotIn("uses: ./", text)
+        self.assertIn("cargo clippy --all-targets -- -D warnings", text)
+
+    def test_ci_requires_local_build_smoke_not_to_skip(self):
+        text = CI_WORKFLOW.read_text(encoding="utf-8")
+        job = get_job_block(text, "test")
+        steps = [
+            step
+            for step in get_steps(job)
+            if "test_action.py" in step
+        ]
+        self.assertEqual(len(steps), 1)
+        self.assertIn('STATE_WITNESS_REQUIRE_LOCAL_BINARY: "1"', steps[0])
+
 class ActionShellTests(ActionHarness):
     def test_clean_exit_zero_true_and_false(self):
         for mode in ("true", "false"):
