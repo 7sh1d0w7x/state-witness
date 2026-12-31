@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>State Witness — Evidence Report (Sample)</title>
+<style>
+:root{--bg:#0b1014;--panel:#111820;--panel2:#0e141b;--line:#22313d;--line2:#2f4353;--ink:#e8eff4;--soft:#c2ced8;--mut:#94a6b5;--accent:#38d6c4;--blue:#5bb8ff;--ok:#5fe0a4;--warn:#ffd166;--bad:#ff7b8f;--badbg:rgba(255,123,143,.10);--warnbg:rgba(255,209,102,.10);--okbg:rgba(95,224,164,.10);--skipbg:rgba(148,166,181,.12)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{color-scheme:dark}
+body{margin:0;background:radial-gradient(1000px 500px at 85% -10%,rgba(56,214,196,.10),transparent 60%),radial-gradient(800px 420px at 0% 15%,rgba(91,184,255,.08),transparent 65%),var(--bg);color:var(--ink);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Ubuntu,Cantarell,"Noto Sans",sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{width:min(1100px,100%);margin:0 auto;padding:0 28px}
+code,.mono{font-family:ui-monospace,SFMono-Regular,"Cascadia Code","JetBrains Mono",Menlo,Consolas,monospace}
+code{font-size:.9em;color:var(--soft)}
+.page{padding:38px 0 48px}
+.header{display:flex;justify-content:space-between;gap:22px;align-items:flex-start;border-bottom:1px solid var(--line);padding-bottom:22px;margin-bottom:26px}
+.brand{display:flex;gap:12px;align-items:center}
+.mark{width:44px;height:44px;border-radius:11px;border:1px solid rgba(56,214,196,.45);background:linear-gradient(135deg,rgba(56,214,196,.2),rgba(91,184,255,.12));display:flex;align-items:center;justify-content:center;font-weight:800;font-family:ui-monospace,monospace;font-size:12px;letter-spacing:.08em;color:var(--ink)}
+.kicker{font-family:ui-monospace,monospace;font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--accent)}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.1;letter-spacing:-.03em;margin:6px 0 0;font-weight:760}
+.meta{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.pill{display:inline-flex;align-items:center;min-height:28px;padding:4px 10px;border-radius:999px;border:1px solid var(--line2);background:rgba(17,24,32,.75);font-family:ui-monospace,monospace;font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:var(--soft)}
+.pill-accent{border-color:rgba(56,214,196,.4);color:var(--accent);background:rgba(56,214,196,.08)}
+.lede{color:var(--mut);max-width:80ch;margin:0 0 22px;font-size:16px}
+h2{font-size:20px;letter-spacing:-.01em;margin:34px 0 12px;padding-top:20px;border-top:1px solid var(--line)}
+h2:first-of-type{border-top:0;padding-top:0;margin-top:0}
+h3{font-size:15px;margin:18px 0 8px;color:var(--soft)}
+p{margin:0 0 12px}
+ul{margin:8px 0 12px 20px;padding:0;color:var(--soft)}
+li{margin-bottom:6px}
+.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0 14px}
+.card{border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,rgba(255,255,255,.025),transparent 55%),var(--panel);padding:16px}
+.card .label{font-family:ui-monospace,monospace;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);margin-bottom:6px}
+.card .val{font-size:30px;font-weight:760;line-height:1.1;letter-spacing:-.02em}
+.card .sub{color:var(--mut);font-size:12px;margin-top:5px}
+.val-ok{color:var(--ok)} .val-bad{color:var(--bad)} .val-warn{color:var(--warn)} .val-skip{color:var(--mut)}
+.callout{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:0 10px 10px 0;background:rgba(56,214,196,.06);padding:13px 15px;color:var(--soft);font-size:14px;margin:14px 0}
+.callout-bad{border-left-color:var(--bad);background:var(--badbg)}
+.callout-warn{border-left-color:var(--warn);background:var(--warnbg)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.panel{border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:16px}
+.panel h3{margin-top:0}
+table{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:10px}
+th{text-align:left;font-family:ui-monospace,monospace;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);font-weight:600;padding:9px 10px;border-bottom:1px solid var(--line2);vertical-align:bottom}
+td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top;color:var(--soft)}
+tr:last-child td{border-bottom:0}
+td.value{color:var(--ink);overflow-wrap:anywhere}
+td.prov{color:var(--mut);font-size:12px;overflow-wrap:anywhere}
+.num{text-align:right;font-family:ui-monospace,monospace}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+.table-wrap table{margin:0}
+.badge{display:inline-flex;align-items:center;min-height:22px;padding:2px 8px;border-radius:999px;font-family:ui-monospace,monospace;font-size:10.5px;font-weight:700;letter-spacing:.05em;border:1px solid}
+.badge-pass{color:var(--ok);background:var(--okbg);border-color:rgba(95,224,164,.35)}
+.badge-fail{color:#ffc2cd;background:var(--badbg);border-color:rgba(255,123,143,.45)}
+.badge-warn{color:var(--warn);background:var(--warnbg);border-color:rgba(255,209,102,.4)}
+.badge-skip{color:var(--mut);background:var(--skipbg);border-color:rgba(148,166,181,.35)}
+tr.row-fail td{background:rgba(255,123,143,.04)}
+details{border:1px solid var(--line);border-radius:10px;background:var(--panel2);margin:10px 0;padding:0 14px}
+summary{cursor:pointer;padding:12px 0;font-size:13px;color:var(--soft)}
+pre{margin:0 0 14px;padding:14px;border-radius:8px;border:1px solid var(--line);background:#080c10;color:#d7e2ea;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:auto;white-space:pre;max-width:100%}
+.footer{border-top:1px solid var(--line);margin-top:34px;padding-top:16px;color:var(--mut);font-family:ui-monospace,monospace;font-size:11.5px}
+a{color:var(--blue)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+@media(max-width:850px){.header{flex-direction:column}.meta{justify-content:flex-start}.summary{grid-template-columns:1fr 1fr}.grid2{grid-template-columns:1fr}}
+@media(max-width:520px){.wrap{padding:0 16px}.summary{grid-template-columns:1fr}}
+@media print{body{background:#fff;color:#111}.wrap{max-width:none;padding:0}.card,.panel,.table-wrap,details{background:#fff;border-color:#ccc}th,td{color:#222;border-color:#ddd}code,.mono,td.value,td.prov{color:#222}pre{background:#f6f8fa;color:#111;border-color:#ddd;white-space:pre-wrap}.badge{border-color:#999}}
+</style>
+</head>
+<body>
+<div class="wrap page">
+
+<header class="header">
+  <div>
+    <div class="brand">
+      <div class="mark" aria-hidden="true">SW</div>
+      <div>
+        <div class="kicker">State Witness · Evidence Report</div>
+        <h1>Effective-state security evidence — sample</h1>
+      </div>
+    </div>
+  </div>
+  <div class="meta" aria-label="Report metadata">
+    <span class="pill pill-accent">Sample · not a client engagement</span>
+    <span class="pill">Read-only</span>
+    <span class="pill">Non-root run</span>
+    <span class="pill">v0.2.2</span>
+  </div>
+</header>
+
+<p class="lede">A real, unedited read-only run of <code>state-witness 0.2.2</code> on a local Bazzite desktop, formatted as an evidence summary. It records what the host actually enforced at the time of the run, where each value came from, and what could not be checked. Host identifiers were omitted; no configuration changes were made.</p>
+
+<div class="summary" aria-label="Finding summary">
+  <div class="card"><div class="label">Result rows</div><div class="val">15</div><div class="sub">across 5 commands</div></div>
+  <div class="card"><div class="label">Pass</div><div class="val val-ok">9</div><div class="sub">observed values matched expectations</div></div>
+  <div class="card"><div class="label">Fail</div><div class="val val-bad">2</div><div class="sub">requires review / decision</div></div>
+  <div class="card"><div class="label">Skipped</div><div class="val val-skip">4</div><div class="sub">not checked / unavailable</div></div>
+</div>
+
+<div class="callout callout-bad"><strong>Outcome: findings present (exit code 1).</strong> The audit completed; 2 <code>fail</code> findings were emitted. This is not a clean result and not a compliance certification. No <code>warn</code> findings were emitted in this run.</div>
+
+<h2>Scope &amp; method</h2>
+<div class="grid2">
+  <div class="panel">
+    <h3>What was examined</h3>
+    <p>Five read-only commands from <code>state-witness 0.2.2</code>, covering SSH, atomic/ostree deployment state, kernel parameters, active firewall, and users/sudo. Values are read from effective state or direct file reads as named in the provenance column.</p>
+  </div>
+  <div class="panel">
+    <h3>Environment &amp; run metadata</h3>
+    <ul>
+      <li>Host profile: Bazzite (Fedora Atomic desktop), kernel <code>7.3.9-ogc1.1.fc45.x86_64</code></li>
+      <li>Tool: <code>state-witness 0.2.2</code> release binary</li>
+      <li>Run: 2026-12-31 22:23 UTC (2027-01-01 00:23 EET), local lab machine</li>
+      <li>Privilege: unprivileged user (not root)</li>
+      <li>Changes made: none — audit is read-only</li>
+    </ul>
+  </div>
+</div>
+
+<h2>Checks performed &amp; exit codes</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Command</th><th>Area</th><th class="num">Pass</th><th class="num">Fail</th><th class="num">Skip</th><th class="num">Exit</th></tr></thead>
+  <tbody><tr>
+      <td><code>state-witness ssh --json</code></td>
+      <td>SSH effective configuration</td>
+      <td class="num">0</td>
+      <td class="num">0</td>
+      <td class="num">1</td>
+      <td class="num"><code>0</code></td>
+    </tr><tr>
+      <td><code>state-witness atomic --json</code></td>
+      <td>Atomic / ostree deployment</td>
+      <td class="num">2</td>
+      <td class="num">0</td>
+      <td class="num">1</td>
+      <td class="num"><code>0</code></td>
+    </tr><tr>
+      <td><code>state-witness sysctl --json</code></td>
+      <td>Kernel parameters (effective)</td>
+      <td class="num">5</td>
+      <td class="num">2</td>
+      <td class="num">0</td>
+      <td class="num"><code>1</code></td>
+    </tr><tr>
+      <td><code>state-witness firewall --json</code></td>
+      <td>Active packet filter</td>
+      <td class="num">1</td>
+      <td class="num">0</td>
+      <td class="num">0</td>
+      <td class="num"><code>0</code></td>
+    </tr><tr>
+      <td><code>state-witness users --json</code></td>
+      <td>Users &amp; sudo</td>
+      <td class="num">1</td>
+      <td class="num">0</td>
+      <td class="num">2</td>
+      <td class="num"><code>0</code></td>
+    </tr></tbody>
+</table>
+</div>
+<p style="color:var(--mut);font-size:13px;margin-top:8px">Exit <code>0</code> = audit ran with no <code>fail</code>; <code>1</code> = audit ran and at least one <code>fail</code>; <code>2</code> = audit could not produce a result (not observed in this run). A <code>skip</code> means “not checked”, not “clean”.</p>
+
+<h2>Findings and warnings (observed effective state)</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>ID</th><th>Status</th><th>Check</th><th>Observed value</th><th>Evidence source</th></tr></thead>
+  <tbody><tr class="row-skip">
+      <td class="mono">SSH-000</td>
+      <td><span class="badge badge-skip">SKIP</span></td>
+      <td><strong>SSH effective config</strong></td>
+      <td class="mono value">sshd -T failed (try as root)</td>
+      <td class="mono prov">(effective, sshd -T)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">OSTREE-001</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>Deployment</strong></td>
+      <td class="mono value">ostree-image-signed:docker://ghcr.io/ublue-os/bazzite:stable</td>
+      <td class="mono prov">(effective, rpm-ostree status)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">OSTREE-002</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>Deployment signature</strong></td>
+      <td class="mono value">valid</td>
+      <td class="mono prov">(effective, rpm-ostree status)</td>
+    </tr><tr class="row-skip">
+      <td class="mono">OSTREE-004</td>
+      <td><span class="badge badge-skip">SKIP</span></td>
+      <td><strong>Preserved /etc drift</strong></td>
+      <td class="mono value">ostree admin config-diff failed (try as root)</td>
+      <td class="mono prov">(effective, ostree admin config-diff)</td>
+    </tr><tr class="row-fail">
+      <td class="mono">SYS-001</td>
+      <td><span class="badge badge-fail">FAIL</span></td>
+      <td><strong>IP forwarding</strong></td>
+      <td class="mono value">net.ipv4.ip_forward = 1 (expected 0)</td>
+      <td class="mono prov">(effective, sysctl -n)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">SYS-002</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>ASLR (randomize_va_space)</strong></td>
+      <td class="mono value">kernel.randomize_va_space = 2</td>
+      <td class="mono prov">(effective, sysctl -n)</td>
+    </tr><tr class="row-fail">
+      <td class="mono">SYS-003</td>
+      <td><span class="badge badge-fail">FAIL</span></td>
+      <td><strong>Reverse-path filtering</strong></td>
+      <td class="mono value">net.ipv4.conf.all.rp_filter = 0 (expected 1)</td>
+      <td class="mono prov">(effective, sysctl -n)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">SYS-004</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>dmesg restrict</strong></td>
+      <td class="mono value">kernel.dmesg_restrict = 1</td>
+      <td class="mono prov">(effective, sysctl -n)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">SYS-005</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>kptr_restrict (hide kernel pointers)</strong></td>
+      <td class="mono value">kernel.kptr_restrict = 1</td>
+      <td class="mono prov">(effective, sysctl -n)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">SYS-006</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>Yama ptrace scope (block ptrace)</strong></td>
+      <td class="mono value">kernel.yama.ptrace_scope = 1</td>
+      <td class="mono prov">(effective, sysctl -n)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">SYS-007</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>TCP SYN cookies (SYN-flood protection)</strong></td>
+      <td class="mono value">net.ipv4.tcp_syncookies = 1</td>
+      <td class="mono prov">(effective, sysctl -n)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">FW-003</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>firewalld</strong></td>
+      <td class="mono value">running</td>
+      <td class="mono prov">(effective, firewall-cmd --state)</td>
+    </tr><tr class="row-pass">
+      <td class="mono">USR-001</td>
+      <td><span class="badge badge-pass">PASS</span></td>
+      <td><strong>uid 0 accounts</strong></td>
+      <td class="mono value">only root</td>
+      <td class="mono prov">/etc/passwd</td>
+    </tr><tr class="row-skip">
+      <td class="mono">USR-002</td>
+      <td><span class="badge badge-skip">SKIP</span></td>
+      <td><strong>sudoers NOPASSWD</strong></td>
+      <td class="mono value">sudoers unreadable (try as root)</td>
+      <td class="mono prov">/etc/sudoers and active includes</td>
+    </tr><tr class="row-skip">
+      <td class="mono">USR-003</td>
+      <td><span class="badge badge-skip">SKIP</span></td>
+      <td><strong>empty passwords</strong></td>
+      <td class="mono value">/etc/shadow unreadable (try as root)</td>
+      <td class="mono prov">/etc/shadow</td>
+    </tr></tbody>
+</table>
+</div>
+<p style="color:var(--mut);font-size:13px;margin-top:8px">Rows preserve the exact <code>--json</code> output fields: <code>id</code>, <code>title</code>, <code>status</code>, <code>value</code>, <code>provenance.path</code>, <code>provenance.line</code>. No severity, risk score or confidence field exists in this output contract.</p>
+
+<div class="grid2" style="margin-top:14px">
+  <div class="panel">
+    <h3>Fail findings to review</h3>
+    <ul><li><code>SYS-001 (IP forwarding)</code></li><li><code>SYS-003 (Reverse-path filtering)</code></li></ul>
+    <p style="color:var(--mut);font-size:13px">These are findings against the tool's expected defaults, not a verdict that the host is compromised. For example, IP forwarding is common on desktops running containers or virtual machines.</p>
+  </div>
+  <div class="panel">
+    <h3>Unavailable / incomplete information</h3>
+    <ul><li><code>SSH-000: SSH effective config — sshd -T failed (try as root)</code></li><li><code>OSTREE-004: Preserved /etc drift — ostree admin config-diff failed (try as root)</code></li><li><code>USR-002: sudoers NOPASSWD — sudoers unreadable (try as root)</code></li><li><code>USR-003: empty passwords — /etc/shadow unreadable (try as root)</code></li></ul>
+    <p style="color:var(--mut);font-size:13px">SSH checks collapse to one group-level skip because <code>sshd -T</code> requires root. Skips are part of the evidence, not hidden.</p>
+  </div>
+</div>
+
+<h2>Available evidence (raw output)</h2>
+<p>The following blocks are the genuine JSON arrays printed by the existing CLI on stdout, one per command. They are the source material for the summary above; no new JSON schema was introduced.</p>
+<details>
+      <summary><code>state-witness ssh --json</code> — exit 0 — 1 finding(s)</summary>
+      <pre>[
+  {
+    &quot;id&quot;: &quot;SSH-000&quot;,
+    &quot;title&quot;: &quot;SSH effective config&quot;,
+    &quot;status&quot;: &quot;skip&quot;,
+    &quot;value&quot;: &quot;sshd -T failed (try as root)&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, sshd -T)&quot;,
+      &quot;line&quot;: null
+    }
+  }
+]</pre>
+    </details><details>
+      <summary><code>state-witness atomic --json</code> — exit 0 — 3 finding(s)</summary>
+      <pre>[
+  {
+    &quot;id&quot;: &quot;OSTREE-001&quot;,
+    &quot;title&quot;: &quot;Deployment&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;ostree-image-signed:docker://ghcr.io/ublue-os/bazzite:stable&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, rpm-ostree status)&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;OSTREE-002&quot;,
+    &quot;title&quot;: &quot;Deployment signature&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;valid&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, rpm-ostree status)&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;OSTREE-004&quot;,
+    &quot;title&quot;: &quot;Preserved /etc drift&quot;,
+    &quot;status&quot;: &quot;skip&quot;,
+    &quot;value&quot;: &quot;ostree admin config-diff failed (try as root)&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, ostree admin config-diff)&quot;,
+      &quot;line&quot;: null
+    }
+  }
+]</pre>
+    </details><details>
+      <summary><code>state-witness sysctl --json</code> — exit 1 — 7 finding(s)</summary>
+      <pre>[
+  {
+    &quot;id&quot;: &quot;SYS-001&quot;,
+    &quot;title&quot;: &quot;IP forwarding&quot;,
+    &quot;status&quot;: &quot;fail&quot;,
+    &quot;value&quot;: &quot;net.ipv4.ip_forward = 1 (expected 0)&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, sysctl -n)&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;SYS-002&quot;,
+    &quot;title&quot;: &quot;ASLR (randomize_va_space)&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;kernel.randomize_va_space = 2&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, sysctl -n)&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;SYS-003&quot;,
+    &quot;title&quot;: &quot;Reverse-path filtering&quot;,
+    &quot;status&quot;: &quot;fail&quot;,
+    &quot;value&quot;: &quot;net.ipv4.conf.all.rp_filter = 0 (expected 1)&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, sysctl -n)&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;SYS-004&quot;,
+    &quot;title&quot;: &quot;dmesg restrict&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;kernel.dmesg_restrict = 1&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, sysctl -n)&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;SYS-005&quot;,
+    &quot;title&quot;: &quot;kptr_restrict (hide kernel pointers)&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;kernel.kptr_restrict = 1&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, sysctl -n)&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;SYS-006&quot;,
+    &quot;title&quot;: &quot;Yama ptrace scope (block ptrace)&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;kernel.yama.ptrace_scope = 1&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, sysctl -n)&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;SYS-007&quot;,
+    &quot;title&quot;: &quot;TCP SYN cookies (SYN-flood protection)&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;net.ipv4.tcp_syncookies = 1&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, sysctl -n)&quot;,
+      &quot;line&quot;: null
+    }
+  }
+]</pre>
+    </details><details>
+      <summary><code>state-witness firewall --json</code> — exit 0 — 1 finding(s)</summary>
+      <pre>[
+  {
+    &quot;id&quot;: &quot;FW-003&quot;,
+    &quot;title&quot;: &quot;firewalld&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;running&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;(effective, firewall-cmd --state)&quot;,
+      &quot;line&quot;: null
+    }
+  }
+]</pre>
+    </details><details>
+      <summary><code>state-witness users --json</code> — exit 0 — 3 finding(s)</summary>
+      <pre>[
+  {
+    &quot;id&quot;: &quot;USR-001&quot;,
+    &quot;title&quot;: &quot;uid 0 accounts&quot;,
+    &quot;status&quot;: &quot;pass&quot;,
+    &quot;value&quot;: &quot;only root&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;/etc/passwd&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;USR-002&quot;,
+    &quot;title&quot;: &quot;sudoers NOPASSWD&quot;,
+    &quot;status&quot;: &quot;skip&quot;,
+    &quot;value&quot;: &quot;sudoers unreadable (try as root)&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;/etc/sudoers and active includes&quot;,
+      &quot;line&quot;: null
+    }
+  },
+  {
+    &quot;id&quot;: &quot;USR-003&quot;,
+    &quot;title&quot;: &quot;empty passwords&quot;,
+    &quot;status&quot;: &quot;skip&quot;,
+    &quot;value&quot;: &quot;/etc/shadow unreadable (try as root)&quot;,
+    &quot;provenance&quot;: {
+      &quot;path&quot;: &quot;/etc/shadow&quot;,
+      &quot;line&quot;: null
+    }
+  }
+]</pre>
+    </details>
+
+<h2>Limitations &amp; boundaries</h2>
+<ul>
+  <li>Not a root run: SSH effective configuration, sudoers NOPASSWD, empty-password fields and <code>/etc</code> drift were not evaluated. A report with skips is not a clean report.</li>
+  <li>One point in time: this is a snapshot, not continuous monitoring or a trend.</li>
+  <li>No remediation: <code>state-witness</code> never modifies the host and does not implement remediation.</li>
+  <li>No compliance mapping or certification: there is no CIS/STIG/PCI-DSS profile here.</li>
+  <li>No independent provenance/signature verification is claimed: provenance names the command or file that produced the value; <code>provenance.line</code> is currently <code>null</code>, and line numbers inside files are not resolved yet.</li>
+  <li>Firewall reporting covers the active backend only (here, firewalld). Checks not emitted by a command are not evidence of absence.</li>
+  <li>The JSON array is not versioned in v0.2.2; pin the tool version if parsing in CI. The sample uses a local lab host and is not a client engagement.</li>
+</ul>
+
+<footer class="footer">Generated from genuine local output of state-witness 0.2.2 · read-only · host identifiers omitted · sample report, not a certification</footer>
+</div>
+</body>
+</html>
