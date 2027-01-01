@@ -312,6 +312,19 @@ Planned, not implemented — listed so the README cannot drift ahead of the code
 - remediation planning (`--plan` / `--apply`) with rollback
 - compliance control mapping
 
+## Publication boundary
+
+`scripts/boundary_guard.py` checks Git staging/tree, Cargo package contents,
+npm packages, Tauri resources and release archives for private/commercial
+paths, credential files and non-allowlisted artifacts:
+
+```bash
+python3 scripts/boundary_guard.py check --root . --config publication-boundary.json
+```
+
+`Cargo.toml` also excludes private directories explicitly from `cargo package`.
+The guard is standard-library only and embeds no credentials or private data.
+
 ## License
 
 MIT OR Apache-2.0 (Rust convention).

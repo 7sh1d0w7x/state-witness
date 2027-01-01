@@ -17,3 +17,7 @@ AGENTS.md
 
 # spec intern
 SPEC.md
+
+# Python test artifacts
+__pycache__/
+*.pyc

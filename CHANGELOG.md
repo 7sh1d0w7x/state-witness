@@ -8,6 +8,10 @@ Versioning: [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Publication-boundary guard (`scripts/boundary_guard.py`) with regression
+  tests for Git staging/tree, npm package, Cargo package, Tauri resources and
+  release archive scans; `Cargo.toml` excludes private directories from
+  `cargo package`, and CI/release workflows run the guard.
 - GitHub release workflow: pushing a `v*` tag validates that the exact tag
   matches the `Cargo.toml` package version, builds and tests the static musl
   binary once, verifies the freshly built binary reports that version, creates a

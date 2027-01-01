@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "repository": "7sh1d0w7x/state-witness",
+  "extra_deny": [],
+  "allowlist": {
+    "git": [],
+    "package": [],
+    "artifacts": []
+  }
+}

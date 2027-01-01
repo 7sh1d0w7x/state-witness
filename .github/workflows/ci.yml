@@ -18,6 +18,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Publication boundary guard
+        run: python3 scripts/boundary_guard.py check --root . --config publication-boundary.json
+      - name: Publication boundary guard tests
+        run: python3 -m unittest tests/test_boundary_guard.py -v
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable

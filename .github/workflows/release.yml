@@ -26,6 +26,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Publication boundary guard
+        run: python3 scripts/boundary_guard.py check --root . --config publication-boundary.json
+
       - name: Validate release tag against package version
         env:
           RELEASE_TAG: ${{ github.ref_name }}

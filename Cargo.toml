@@ -8,6 +8,26 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/7sh1d0w7x/state-witness"
 keywords = ["linux", "security", "audit", "hardening", "compliance"]
 categories = ["command-line-utilities", "os::linux-apis"]
+exclude = [
+  "internal/**",
+  "private/**",
+  "private-material/**",
+  "pro/**",
+  "business/**",
+  "enterprise/**",
+  "commercial/**",
+  "commercial-ip/**",
+  "deploy/**",
+  "deploy-kit/**",
+  "strategy/**",
+  "outreach/**",
+  "clients/**",
+  "customers/**",
+  "customer-data/**",
+  "phoenix-commercial-ip/**",
+  "recovery-reports/**",
+  "NOTES-LEARNING.md",
+]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
